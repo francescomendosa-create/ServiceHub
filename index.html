@@ -842,7 +842,10 @@ window.alarmEditorIsTankLevelField = function (inputId) {
 
 /** Chiave config allarmi conducibilità (separata dai livelli mm con stesso field id). */
 window.getConductivityAlarmStorageKey = function (fieldId) {
-    return 'cond:' + String(fieldId || '').toLowerCase();
+    var levelLinked = typeof window.resolveLevelFieldIdFromConductivityDomId === 'function'
+        ? window.resolveLevelFieldIdFromConductivityDomId(fieldId) : null;
+    var key = levelLinked || fieldId;
+    return 'cond:' + String(key || '').toLowerCase();
 };
 
 window.isConductivityAlarmFieldId = function (fieldId) {
@@ -1086,7 +1089,7 @@ window.colorPreviewNumber = function(tankName, value) {
     </script>
     <title>STABILE 2026 - V4.5</title>
     <script>
-        window.SERVICEHUB_BUILD = '2026.12.12-capoturno-filtra-azoto';
+        window.SERVICEHUB_BUILD = '2026.12.12-cond-dom-ids-v7';
         window.SERVICE_WATCH_BUILD = '2026.06.14-watch-comunica-v18';
         window.AI_QUICK_CHAT_PLACEHOLDER = 'Parla o scrivi…';
         window.AI_QUICK_CHAT_LISTENING = 'Ascolto…';
@@ -5823,6 +5826,19 @@ window.colorPreviewNumber = function(tankName, value) {
                 if (inp.getAttribute && inp.getAttribute('data-device-local') === '1') return;
                 var v = inp.value;
                 if (v == null || String(v).trim() === '') return;
+                var levelLinked = typeof window.resolveLevelFieldIdFromConductivityDomId === 'function'
+                    ? window.resolveLevelFieldIdFromConductivityDomId(inp.id) : null;
+                if (levelLinked || (window.isConducibilitaContextInput
+                    && window.isConducibilitaContextInput(inp)
+                    && window.CONDUCTIVITY_SHARED_FIELD_IDS
+                    && window.CONDUCTIVITY_SHARED_FIELD_IDS.indexOf(inp.id) >= 0
+                    && window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS
+                    && window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS.indexOf(inp.id) >= 0)) {
+                    var sk = typeof window.getConductivityPlantStorageKey === 'function'
+                        ? window.getConductivityPlantStorageKey(inp.id) : (inp.id + '__cond');
+                    values[sk] = String(v);
+                    return;
+                }
                 values[inp.id] = String(v);
             });
             return values;
@@ -5891,8 +5907,32 @@ window.colorPreviewNumber = function(tankName, value) {
                     if (typeof data[id] === 'object') return;
                     var val = data[id];
                     if (val == null || String(val).trim() === '') return;
-                    var nodes = document.querySelectorAll('input[id="' + String(id).replace(/"/g, '') + '"]');
-                    if (!nodes.length) return;
+                    var safeId = String(id).replace(/"/g, '');
+                    if (window.isConductivityPlantStorageKey && window.isConductivityPlantStorageKey(safeId)) {
+                        var condFid = typeof window.resolveConductivityFieldIdFromStorageKey === 'function'
+                            ? window.resolveConductivityFieldIdFromStorageKey(safeId) : safeId;
+                        if (typeof window.__applyConductivitySharedFieldToDom === 'function') {
+                            window.__applyConductivitySharedFieldToDom(condFid, val, { forcePlant: !!opts.force });
+                            n++;
+                        }
+                        applied[id] = true;
+                        return;
+                    }
+                    var overlap = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
+                    var nodes;
+                    if (overlap.indexOf(safeId) >= 0 && typeof window.queryPlantInputsForDataKey === 'function') {
+                        nodes = window.queryPlantInputsForDataKey(safeId);
+                    } else {
+                        nodes = Array.prototype.slice.call(
+                            document.querySelectorAll('input[id="' + safeId + '"]')
+                        ).filter(function (el) {
+                            if (window.isConducibilitaContextInput && window.isConducibilitaContextInput(el)) {
+                                return false;
+                            }
+                            return true;
+                        });
+                    }
+                    if (!nodes || !nodes.length) return;
                     nodes.forEach(function (el) {
                         if (!opts.force && el.value != null && String(el.value).trim() !== '') return;
                         el.value = String(val);
@@ -6709,6 +6749,10 @@ window.colorPreviewNumber = function(tankName, value) {
         window.isTankLevelAlarmInput = function (el) {
             if (!el || !el.id) return false;
             var fid = el.id;
+            if (typeof window.resolveLevelFieldIdFromConductivityDomId === 'function'
+                && window.resolveLevelFieldIdFromConductivityDomId(fid)) {
+                return false;
+            }
             if (typeof window.isConductivityOnlyFieldId === 'function'
                 && window.isConductivityOnlyFieldId(fid)) {
                 return false;
@@ -16673,19 +16717,33 @@ window.updateStoricoButton = async function() {
 
         /** TK 9000/9201 scheda ACQUA: sync plant cloud tra tutti i dispositivi (non solo rapportino). */
         window.DCS_ACQUA_SHARED_FIELD_IDS = ['inp-tk9000', 'inp-tk9201'];
+        /**
+         * Conducibilità overlap: DOM id UNIVOCI (cond-*) ≠ livelli (inp-*).
+         * Storage plant resta inp-*__cond per compatibilità cloud/backup.
+         */
+        window.CONDUCTIVITY_LEVEL_OVERLAP_MAP = {
+            'cond-tk9000': 'inp-tk9000',
+            'cond-tk9201': 'inp-tk9201',
+            'cond-tk9204': 'inp-tk9204',
+            'cond-s133': 'inp-s133'
+        };
+        window.CONDUCTIVITY_LEVEL_TO_COND_DOM = {};
+        Object.keys(window.CONDUCTIVITY_LEVEL_OVERLAP_MAP).forEach(function (condId) {
+            window.CONDUCTIVITY_LEVEL_TO_COND_DOM[window.CONDUCTIVITY_LEVEL_OVERLAP_MAP[condId]] = condId;
+        });
         /** Conducibilità: valori plant condivisi tra tutti i rapportini (stessa sigla = stesso valore). */
         window.CONDUCTIVITY_SHARED_FIELD_IDS = [
-            'f-cond', 'inp-tk9201', 'inp-tk9204', 'inp-tk9000', 'inp-s133', 'inp-a-cond', 'inp-d-cond'
+            'f-cond', 'cond-tk9201', 'cond-tk9204', 'cond-tk9000', 'cond-s133', 'inp-a-cond', 'inp-d-cond'
         ];
         window.CONDUCTIVITY_SCHEDA_TITLE = 'CONDUCIBILITÀ';
         window.CONTATORI_SCHEDA_TITLE = 'Contatori H2O';
         window.CONDUCTIVITY_UNIT = 'µS/cm';
         window.CONDUCTIVITY_FIELDS_META = [
             { id: 'f-cond', label: 'FILTRA', placeholder: 'µS/cm', unit: 'µS/cm' },
-            { id: 'inp-tk9201', label: 'TK 9201', placeholder: 'µS/cm', unit: 'µS/cm' },
-            { id: 'inp-tk9204', label: 'TK 9204', placeholder: 'µS/cm', unit: 'µS/cm' },
-            { id: 'inp-tk9000', label: 'TK 9000', placeholder: 'µS/cm', unit: 'µS/cm' },
-            { id: 'inp-s133', label: 'S 133', placeholder: 'µS/cm', unit: 'µS/cm' },
+            { id: 'cond-tk9201', label: 'TK 9201', placeholder: 'µS/cm', unit: 'µS/cm' },
+            { id: 'cond-tk9204', label: 'TK 9204', placeholder: 'µS/cm', unit: 'µS/cm' },
+            { id: 'cond-tk9000', label: 'TK 9000', placeholder: 'µS/cm', unit: 'µS/cm' },
+            { id: 'cond-s133', label: 'S 133', placeholder: 'µS/cm', unit: 'µS/cm' },
             { id: 'inp-a-cond', label: 'SG 9400 A', placeholder: 'µS/cm', unit: 'µS/cm' },
             { id: 'inp-d-cond', label: 'SG 9400 D', placeholder: 'µS/cm', unit: 'µS/cm' }
         ];
@@ -16694,8 +16752,29 @@ window.updateStoricoButton = async function() {
             'inp-a-cond': 'SG 9400 A',
             'inp-d-cond': 'SG 9400 D'
         };
-        /** Sigle presenti sia come livello (mm) in stoccaggio/acqua sia come conducibilità (µS/cm): non sincronizzare tra contesti. */
+        /** Livelli mm che esistono anche come conducibilità (µS/cm) con DOM id separato. */
         window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS = ['inp-tk9000', 'inp-tk9201', 'inp-tk9204', 'inp-s133'];
+
+        window.resolveLevelFieldIdFromConductivityDomId = function (condDomId) {
+            var map = window.CONDUCTIVITY_LEVEL_OVERLAP_MAP || {};
+            return (condDomId && map[condDomId]) || null;
+        };
+
+        /** Accetta cond-tk* oppure legacy inp-tk* → DOM id conducibilità. */
+        window.resolveConductivityDomFieldId = function (fieldId) {
+            if (!fieldId) return '';
+            var shared = window.CONDUCTIVITY_SHARED_FIELD_IDS || [];
+            if (shared.indexOf(fieldId) >= 0) return fieldId;
+            var toCond = window.CONDUCTIVITY_LEVEL_TO_COND_DOM || {};
+            if (toCond[fieldId]) return toCond[fieldId];
+            return fieldId;
+        };
+
+        window.migrateConducibilitaConfigFieldId = function (fieldId) {
+            if (!fieldId) return fieldId;
+            var toCond = window.CONDUCTIVITY_LEVEL_TO_COND_DOM || {};
+            return toCond[fieldId] || fieldId;
+        };
 
         /** Livelli CEB (Generale, orizzontale come Conducibilità) — plant condiviso, %. */
         window.LIVELLI_LAVAGGI_SCHEDA_TITLE = 'LIVELLI CEB';
@@ -16752,9 +16831,8 @@ window.updateStoricoButton = async function() {
         window.__getPlantVerifyKeyForInput = function (input) {
             if (!input || !input.id) return '';
             if (window.isConducibilitaContextInput(input)) {
-                var overlap = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
                 var shared = window.CONDUCTIVITY_SHARED_FIELD_IDS || [];
-                if (shared.indexOf(input.id) >= 0 && overlap.indexOf(input.id) >= 0
+                if (shared.indexOf(input.id) >= 0
                     && typeof window.getConductivityPlantStorageKey === 'function') {
                     return window.getConductivityPlantStorageKey(input.id);
                 }
@@ -16803,22 +16881,24 @@ window.updateStoricoButton = async function() {
 
         window.__conductivityValMatchesLevel = function (fieldId, val) {
             if (!fieldId || val == null) return false;
+            var levelId = (typeof window.resolveLevelFieldIdFromConductivityDomId === 'function'
+                && window.resolveLevelFieldIdFromConductivityDomId(fieldId)) || fieldId;
             var overlap = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
-            if (overlap.indexOf(fieldId) < 0) return false;
+            if (overlap.indexOf(levelId) < 0) return false;
             var raw = String(val).trim();
             if (!raw) return false;
             var norm = raw.replace(/\s/g, '').replace(',', '.');
             var level = '';
             if (typeof window.readDcsAcquaSharedLevelValue === 'function'
-                && window.isDcsAcquaSharedLevelField && window.isDcsAcquaSharedLevelField(fieldId)) {
-                level = window.readDcsAcquaSharedLevelValue(fieldId, { liveOnly: true, noPlantFallback: true }) || '';
+                && window.isDcsAcquaSharedLevelField && window.isDcsAcquaSharedLevelField(levelId)) {
+                level = window.readDcsAcquaSharedLevelValue(levelId, { liveOnly: true, noPlantFallback: true }) || '';
             }
             if (!level) {
-                var acquaInp = document.querySelector('#sec-acqua input[id="' + fieldId + '"]');
+                var acquaInp = document.querySelector('#sec-acqua input[id="' + levelId + '"]');
                 if (acquaInp) level = String(acquaInp.value || '').trim();
             }
             if (!level) {
-                var stoccInp = document.querySelector('#stoccaggio-panel-notturno input.nott-stocc-inp[id="' + fieldId + '"]');
+                var stoccInp = document.querySelector('#stoccaggio-panel-notturno input.nott-stocc-inp[id="' + levelId + '"]');
                 if (stoccInp) level = String(stoccInp.value || '').trim();
             }
             if (!level) return false;
@@ -16864,6 +16944,10 @@ window.updateStoricoButton = async function() {
         };
 
         window.getConductivityPlantStorageKey = function (fieldId) {
+            if (!fieldId) return '';
+            var levelFromCond = typeof window.resolveLevelFieldIdFromConductivityDomId === 'function'
+                ? window.resolveLevelFieldIdFromConductivityDomId(fieldId) : null;
+            if (levelFromCond) return levelFromCond + '__cond';
             var overlap = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
             if (overlap.indexOf(fieldId) >= 0) return fieldId + '__cond';
             return fieldId;
@@ -16875,7 +16959,20 @@ window.updateStoricoButton = async function() {
 
         window.resolveConductivityFieldIdFromStorageKey = function (key) {
             if (!window.isConductivityPlantStorageKey(key)) return key;
-            return key.slice(0, -6);
+            var levelId = key.slice(0, -6);
+            var toCond = window.CONDUCTIVITY_LEVEL_TO_COND_DOM || {};
+            return toCond[levelId] || levelId;
+        };
+
+        /** Chiave snapshot Situazione: plant __cond per overlap, legacy fieldId__cond altrimenti. */
+        window.getSituazioneConductivitySnapKey = function (condFieldId) {
+            if (!condFieldId) return '';
+            var plantKey = typeof window.getConductivityPlantStorageKey === 'function'
+                ? window.getConductivityPlantStorageKey(condFieldId) : condFieldId;
+            if (window.isConductivityPlantStorageKey && window.isConductivityPlantStorageKey(plantKey)) {
+                return plantKey;
+            }
+            return condFieldId + '__cond';
         };
 
         window.readStoredConductivityPlantValue = function (fieldId) {
@@ -17120,17 +17217,22 @@ window.updateStoricoButton = async function() {
 
         window.queryConducibilitaDomInputs = function(fieldId) {
             if (!fieldId) return [];
-            var overlap = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
-            if (overlap.indexOf(fieldId) >= 0) {
+            var domId = typeof window.resolveConductivityDomFieldId === 'function'
+                ? window.resolveConductivityDomFieldId(fieldId) : fieldId;
+            var levelLinked = typeof window.resolveLevelFieldIdFromConductivityDomId === 'function'
+                && window.resolveLevelFieldIdFromConductivityDomId(domId);
+            var overlapLevel = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
+            var isOverlap = !!(levelLinked || overlapLevel.indexOf(fieldId) >= 0 || overlapLevel.indexOf(domId) >= 0);
+            if (isOverlap) {
                 return Array.prototype.slice.call(document.querySelectorAll(
-                    '#conducibilita-panel input.cond-tendina-inp[id="' + fieldId + '"], ' +
-                    '#sec-conducibilita-vertical input.cond-vert-inp[id="' + fieldId + '"]'
+                    '#conducibilita-panel input.cond-tendina-inp[id="' + domId + '"], ' +
+                    '#sec-conducibilita-vertical input.cond-vert-inp[id="' + domId + '"]'
                 ));
             }
             return Array.prototype.slice.call(document.querySelectorAll(
-                '#conducibilita-panel input.cond-tendina-inp[id="' + fieldId + '"], ' +
-                '#sec-conducibilita-vertical input.cond-vert-inp[id="' + fieldId + '"], ' +
-                '#sec-filtra input[id="' + fieldId + '"], #sec-well input[id="' + fieldId + '"]'
+                '#conducibilita-panel input.cond-tendina-inp[id="' + domId + '"], ' +
+                '#sec-conducibilita-vertical input.cond-vert-inp[id="' + domId + '"], ' +
+                '#sec-filtra input[id="' + domId + '"], #sec-well input[id="' + domId + '"]'
             ));
         };
 
@@ -17590,12 +17692,13 @@ window.updateStoricoButton = async function() {
         window.__mirrorConducibilitaSharedFields = function (input) {
             if (!input || !input.id) return;
             if (window.isStoccaggioInternoLevelInput(input)) return;
+            if (!window.isConducibilitaContextInput(input)) return;
             var shared = window.CONDUCTIVITY_SHARED_FIELD_IDS || [];
-            if (shared.indexOf(input.id) < 0) return;
-            var overlap = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
-            if (overlap.indexOf(input.id) >= 0 && !window.isConducibilitaContextInput(input)) return;
+            var domId = typeof window.resolveConductivityDomFieldId === 'function'
+                ? window.resolveConductivityDomFieldId(input.id) : input.id;
+            if (shared.indexOf(domId) < 0 && shared.indexOf(input.id) < 0) return;
             var val = input.value == null ? '' : String(input.value);
-            window.queryConducibilitaDomInputs(input.id).forEach(function (el) {
+            window.queryConducibilitaDomInputs(domId).forEach(function (el) {
                 if (el !== input && el.value !== val) el.value = val;
             });
             if (typeof window.__touchConductivityCacheFromInput === 'function') {
@@ -17725,6 +17828,10 @@ window.updateStoricoButton = async function() {
             if (input.classList && input.classList.contains('nott-stocc-inp')) return true;
             var condShared = window.CONDUCTIVITY_SHARED_FIELD_IDS || [];
             var overlap = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
+            var levelLinked = typeof window.resolveLevelFieldIdFromConductivityDomId === 'function'
+                ? window.resolveLevelFieldIdFromConductivityDomId(input.id) : null;
+            /* cond-tk*: solo via chiave plant __cond — mai sotto l'id livello. */
+            if (levelLinked) return true;
             if (condShared.indexOf(input.id) >= 0) {
                 if (overlap.indexOf(input.id) >= 0) {
                     if (input.closest && input.closest('#sec-acqua')) return false;
@@ -17737,7 +17844,7 @@ window.updateStoricoButton = async function() {
                 if (window.isActiveRapportinoConducibilitaModuleActive && window.isActiveRapportinoConducibilitaModuleActive()) return true;
             }
             var acquaShared = window.DCS_ACQUA_SHARED_FIELD_IDS || ['inp-tk9000', 'inp-tk9201'];
-            if (acquaShared.indexOf(input.id) >= 0) {
+            if (acquaShared.indexOf(input.id) >= 0 || overlap.indexOf(input.id) >= 0) {
                 if (input.closest && input.closest('#sec-acqua')) return false;
                 if (input.closest && (input.closest('#conducibilita-panel') || input.closest('#sec-conducibilita-vertical'))) {
                     return true;
@@ -21052,10 +21159,10 @@ window.updateStoricoButton = async function() {
             { type: 'pair', key: 'sg-sga', label: 'SG9400A', unit: 'T/h', fieldId: 'inp-a-prod', condFieldId: 'inp-a-cond' },
             { type: 'pair', key: 'sg-sgd', label: 'SG9400D', unit: 'T/h', fieldId: 'inp-d-prod', condFieldId: 'inp-d-cond' },
             { type: 'pair', key: 'filtra2', label: 'FILTRA2', unit: 'mc', fieldId: 'cfil-produzione', condFieldId: 'f-cond' },
-            { type: 'pair', key: 'tk9201', label: 'TK9201', unit: 'mm', fieldId: 'inp-tk9201', condFieldId: 'inp-tk9201', condOverlap: true },
-            { type: 'pair', key: 'tk9204', label: 'TK9204', unit: 'mm', fieldId: 'inp-tk9204', condFieldId: 'inp-tk9204', condOverlap: true },
-            { type: 'pair', key: 'tk9000', label: 'TK9000', unit: 'mm', fieldId: 'inp-tk9000', condFieldId: 'inp-tk9000', condOverlap: true },
-            { type: 'pair', key: 's133', label: 'S133', unit: 'mm', fieldId: 'inp-s133', condFieldId: 'inp-s133', condOverlap: true },
+            { type: 'pair', key: 'tk9201', label: 'TK9201', unit: 'mm', fieldId: 'inp-tk9201', condFieldId: 'cond-tk9201', condOverlap: true },
+            { type: 'pair', key: 'tk9204', label: 'TK9204', unit: 'mm', fieldId: 'inp-tk9204', condFieldId: 'cond-tk9204', condOverlap: true },
+            { type: 'pair', key: 'tk9000', label: 'TK9000', unit: 'mm', fieldId: 'inp-tk9000', condFieldId: 'cond-tk9000', condOverlap: true },
+            { type: 'pair', key: 's133', label: 'S133', unit: 'mm', fieldId: 'inp-s133', condFieldId: 'cond-s133', condOverlap: true },
             { type: 'single', key: 's121', label: 'S121', unit: 'mm', fieldId: 'inp-s121' },
             { type: 'dual', key: 'h2', label: 'H2', unit1: 'AP (bar)', key1: 'h2-ap', unit2: 'BP (bar)', key2: 'h2-bp' },
             { type: 'torcia', key: 'torcia', label: 'TORCIA', rows: [
@@ -21257,7 +21364,9 @@ window.updateStoricoButton = async function() {
                 live = String(window.readStoredConductivityPlantValue(condFieldId) || '').trim();
             }
             var overlap = window.CONDUCTIVITY_LEVEL_OVERLAP_FIELD_IDS || [];
-            if (!live && overlap.indexOf(condFieldId) < 0
+            var levelLinkedSg = typeof window.resolveLevelFieldIdFromConductivityDomId === 'function'
+                ? window.resolveLevelFieldIdFromConductivityDomId(condFieldId) : null;
+            if (!live && !levelLinkedSg && overlap.indexOf(condFieldId) < 0
                 && typeof window.readRapportinoPlantFieldValue === 'function') {
                 live = String(window.readRapportinoPlantFieldValue(condFieldId) || '').trim();
             }
@@ -21275,8 +21384,14 @@ window.updateStoricoButton = async function() {
             var dateKey = window.getLetturaDocDateKey();
             var store = window.loadSituazioneGiornalieraSnapshot();
             var snap = store[dateKey] || {};
-            var snapKey = condFieldId + '__cond';
+            var snapKey = typeof window.getSituazioneConductivitySnapKey === 'function'
+                ? window.getSituazioneConductivitySnapKey(condFieldId)
+                : (condFieldId + '__cond');
             var fromSnap = window.readSituazioneGiornalieraSnapValue(snap, snapKey);
+            if (!fromSnap) {
+                var legacySnap = window.readSituazioneGiornalieraSnapValue(snap, condFieldId + '__cond');
+                if (legacySnap) fromSnap = legacySnap;
+            }
             return live || fromSnap || '';
         };
 
@@ -21372,7 +21487,10 @@ window.updateStoricoButton = async function() {
                 if (row.type === 'pair') {
                     out.push(row);
                     if (row.condFieldId) {
-                        out.push({ key: row.condFieldId + '__cond', fieldId: row.condFieldId + '__cond' });
+                        var pairCondKey = typeof window.getSituazioneConductivitySnapKey === 'function'
+                            ? window.getSituazioneConductivitySnapKey(row.condFieldId)
+                            : (row.condFieldId + '__cond');
+                        out.push({ key: pairCondKey, fieldId: pairCondKey });
                     }
                     return;
                 }
@@ -21513,7 +21631,10 @@ window.updateStoricoButton = async function() {
                     }
                     mergePlantField(row.key, row.fieldId, filtraExtra);
                     if (row.condFieldId) {
-                        merge(row.condFieldId + '__cond', window.readSituazioneGiornalieraCondValue(row.condFieldId));
+                        var mergeCondKey = typeof window.getSituazioneConductivitySnapKey === 'function'
+                            ? window.getSituazioneConductivitySnapKey(row.condFieldId)
+                            : (row.condFieldId + '__cond');
+                        merge(mergeCondKey, window.readSituazioneGiornalieraCondValue(row.condFieldId));
                     }
                     return;
                 }
@@ -21660,7 +21781,11 @@ window.updateStoricoButton = async function() {
             if (row.type === 'pair') {
                 var mainVal = window.readSituazioneGiornalieraCellValue(row);
                 var condVal = window.readSituazioneGiornalieraCondValue(row.condFieldId);
-                var condFieldStorage = row.condFieldId ? (row.condFieldId + '__cond') : '';
+                var condFieldStorage = row.condFieldId
+                    ? (typeof window.getSituazioneConductivitySnapKey === 'function'
+                        ? window.getSituazioneConductivitySnapKey(row.condFieldId)
+                        : (row.condFieldId + '__cond'))
+                    : '';
                 return '<tr>' + td('sg-lbl', esc(row.label)) +
                     td('sg-um', esc(row.unit || '')) +
                     td('sg-val', window.buildSituazioneGiornalieraValueHtml(row.key, row.fieldId, mainVal, esc, interactive)) +
@@ -21984,10 +22109,10 @@ window.updateStoricoButton = async function() {
             { key: 'az-d10200b', label: 'D10200B', kind: 'ceb', fieldId: 'val-az-102b', unit: 'Lt' },
             { key: 'sec-cond', label: 'CONDUCIBILITÀ', kind: 'section' },
             { key: 'cond-filtra', label: 'FILTRA', kind: 'cond', fieldId: 'f-cond', unit: 'µS/cm' },
-            { key: 'cond-tk9201', label: 'TK 9201', kind: 'cond', fieldId: 'inp-tk9201', unit: 'µS/cm' },
-            { key: 'cond-tk9204', label: 'TK 9204', kind: 'cond', fieldId: 'inp-tk9204', unit: 'µS/cm' },
-            { key: 'cond-tk9000', label: 'TK 9000', kind: 'cond', fieldId: 'inp-tk9000', unit: 'µS/cm' },
-            { key: 'cond-s133', label: 'S 133', kind: 'cond', fieldId: 'inp-s133', unit: 'µS/cm' },
+            { key: 'cond-tk9201', label: 'TK 9201', kind: 'cond', fieldId: 'cond-tk9201', unit: 'µS/cm' },
+            { key: 'cond-tk9204', label: 'TK 9204', kind: 'cond', fieldId: 'cond-tk9204', unit: 'µS/cm' },
+            { key: 'cond-tk9000', label: 'TK 9000', kind: 'cond', fieldId: 'cond-tk9000', unit: 'µS/cm' },
+            { key: 'cond-s133', label: 'S 133', kind: 'cond', fieldId: 'cond-s133', unit: 'µS/cm' },
             { key: 'cond-sg9400a', label: 'SG 9400 A', kind: 'cond', fieldId: 'inp-a-cond', unit: 'µS/cm' },
             { key: 'cond-sg9400d', label: 'SG 9400 D', kind: 'cond', fieldId: 'inp-d-cond', unit: 'µS/cm' },
             { key: 'sec-ceb', label: 'LIVELLI CEB', kind: 'section' },
@@ -30036,6 +30161,21 @@ window.updateStoricoButton = async function() {
             });
         };
 
+        /** Migra id legacy (inp-tk9000) → cond-tk9000 nelle config rapportino salvate. */
+        window.migrateConducibilitaSchedaFields = function (fields) {
+            if (!fields || !fields.length) return fields;
+            return fields.map(function (f) {
+                if (!f || !f.id) return f;
+                var nid = typeof window.migrateConducibilitaConfigFieldId === 'function'
+                    ? window.migrateConducibilitaConfigFieldId(f.id) : f.id;
+                if (nid === f.id) return f;
+                var out = {};
+                Object.keys(f).forEach(function (k) { out[k] = f[k]; });
+                out.id = nid;
+                return out;
+            });
+        };
+
         /** Smartphone Fuochista: un solo modulo visibile (tendina o scheda). Ordine: Conducibilità → Aria → Chemicals → Contatori → Caldaie. */
         window.FUOCHISTA_PHONE_MODULE_ORDER = ['sec-conducibilita', 'sec-aria', 'sec-chemicals', 'sec-contatori', 'sec-conteggio-filtra', 'sec-well'];
 
@@ -32056,6 +32196,17 @@ window.updateStoricoButton = async function() {
                     changed = true;
                 }
                 if (item.schedeConfig && item.schedeConfig.modules) {
+                    const condModMig = item.schedeConfig.modules['sec-conducibilita'];
+                    if (condModMig && condModMig.fields && condModMig.fields.length
+                        && typeof window.migrateConducibilitaSchedaFields === 'function') {
+                        const migratedFields = window.migrateConducibilitaSchedaFields(condModMig.fields);
+                        const beforeSig = condModMig.fields.map(function (f) { return f && f.id; }).join('|');
+                        const afterSig = migratedFields.map(function (f) { return f && f.id; }).join('|');
+                        if (beforeSig !== afterSig) {
+                            condModMig.fields = migratedFields;
+                            changed = true;
+                        }
+                    }
                     const filtraTp = item.schedeConfig.modules['sec-filtra'];
                     if (filtraTp && filtraTp.layout === 'turni-produzione' && !item.schedeConfig.modules['sec-contatore-filtra']) {
                         item.schedeConfig.modules['sec-contatore-filtra'] = {
@@ -34482,7 +34633,7 @@ window.updateStoricoButton = async function() {
 
         window.renderConducibilitaPanel = function() {
             const panel = document.getElementById('conducibilita-panel');
-            const renderVer = 'v6-s133-persist';
+            const renderVer = 'v7-unique-cond-dom-ids';
             if (!panel || panel.dataset.rendered === renderVer) {
                 if (typeof window.refreshAllTankLevelArrows === 'function') {
                     window.refreshAllTankLevelArrows();
@@ -35213,7 +35364,11 @@ window.updateStoricoButton = async function() {
             }
             const title = (condMod && condMod.title) || window.CONDUCTIVITY_SCHEDA_TITLE || 'CONDUCIBILITÀ';
             const existing = vert.querySelector('.cond-vert-inp');
-            if (existing) {
+            const sharedIds = window.CONDUCTIVITY_SHARED_FIELD_IDS || [];
+            const needsCondIdRebuild = !existing || sharedIds.some(function (fid) {
+                return fid && !vert.querySelector('input.cond-vert-inp[id="' + fid + '"]');
+            });
+            if (existing && !needsCondIdRebuild) {
                 const lbl = document.getElementById('lbl-sec-conducibilita-vertical');
                 if (lbl) lbl.textContent = title;
                 vert.style.display = 'flex';
@@ -64524,15 +64679,24 @@ window.resolveGeminiCondFieldId = function(ref) {
     if (!raw) return null;
     var shared = window.CONDUCTIVITY_SHARED_FIELD_IDS || [];
     if (shared.indexOf(raw) >= 0) return raw;
-    if (/^(inp-|f-)/i.test(raw) && shared.indexOf(raw.toLowerCase()) >= 0) return raw.toLowerCase();
+    var migrated = typeof window.migrateConducibilitaConfigFieldId === 'function'
+        ? window.migrateConducibilitaConfigFieldId(raw) : raw;
+    if (migrated && shared.indexOf(migrated) >= 0) return migrated;
+    if (/^(inp-|f-|cond-)/i.test(raw)) {
+        var low = raw.toLowerCase();
+        if (shared.indexOf(low) >= 0) return low;
+        var migLow = typeof window.migrateConducibilitaConfigFieldId === 'function'
+            ? window.migrateConducibilitaConfigFieldId(low) : low;
+        if (migLow && shared.indexOf(migLow) >= 0) return migLow;
+    }
     var k = window.__geminiNormKey(raw);
     if (!k) return null;
     var map = {
         FCOND: 'f-cond', FILTRA: 'f-cond', FILTRATORE: 'f-cond', CONDFILTRA: 'f-cond',
-        TK9201: 'inp-tk9201', INPTK9201: 'inp-tk9201', COND9201: 'inp-tk9201',
-        TK9204: 'inp-tk9204', INPTK9204: 'inp-tk9204', COND9204: 'inp-tk9204',
-        TK9000: 'inp-tk9000', INPTK9000: 'inp-tk9000', COND9000: 'inp-tk9000',
-        S133: 'inp-s133', INPS133: 'inp-s133', CONDS133: 'inp-s133',
+        TK9201: 'cond-tk9201', INPTK9201: 'cond-tk9201', CONDTK9201: 'cond-tk9201', COND9201: 'cond-tk9201',
+        TK9204: 'cond-tk9204', INPTK9204: 'cond-tk9204', CONDTK9204: 'cond-tk9204', COND9204: 'cond-tk9204',
+        TK9000: 'cond-tk9000', INPTK9000: 'cond-tk9000', CONDTK9000: 'cond-tk9000', COND9000: 'cond-tk9000',
+        S133: 'cond-s133', INPS133: 'cond-s133', CONDS133: 'cond-s133',
         SG9400A: 'inp-a-cond', SG9400: 'inp-a-cond', CALDAIAA: 'inp-a-cond',
         COND9400A: 'inp-a-cond', INPACOND: 'inp-a-cond', INPA: 'inp-a-cond',
         SG9400D: 'inp-d-cond', CALDAIAD: 'inp-d-cond', COND9400D: 'inp-d-cond',
